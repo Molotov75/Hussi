@@ -1,7 +1,7 @@
 """
 ╔══════════════════════════════════════════════════════════════════════╗
 ║                    HUSSI  X  PLUG  ·  TELEGRAM                       ║
-║        Personal Instagram + Facebook Ban Radar (premium emoji UI)    ║
+║     Instagram + Facebook Ban Radar · subscriptions · premium UI     ║
 ║        Account bans · Post / Reel removals · Story deletions         ║
 ╚══════════════════════════════════════════════════════════════════════╝
 
@@ -20,7 +20,15 @@ COMMANDS
   /storywatch <story link | @user> alert when an Instagram story is deleted before 24 h
   /radars                         your radars here (stop buttons)
   /stop <target>                  stop a radar
-  /admin                          Owner Panel   ·   /allowgroup (in a group) lets everyone there use it
+  /plans  /myplan                 subscription plans · your plan
+  /testban @user 3h 12m           owner: preview a ban alert (real account data, marked TEST ALERT)
+  /testpost <link> 45m            owner: preview a post-removed alert (marked TEST ALERT)
+  /admin                          Owner Panel   ·   /grant <id> <plan>  ·  /revoke <id>
+  /allowgroup (in a group)        everyone in that group can use it for free
+
+SUBSCRIPTIONS
+  Buyers tap a plan → they're sent to PAYMENT_CONTACT with their ID, and you get a message
+  with one-tap "Activate" buttons. Plans expire on their own (reminder 24 h before).
 """
 import os, re, io, gc, sys, json, time, math, random, base64, hashlib, signal, logging, threading, traceback
 import urllib.parse
@@ -41,8 +49,21 @@ except ImportError:
 #  CONFIG
 # ═══════════════════════════════════════════════════════════════════════
 CONFIG = {
+    # Subscription plan emojis
+    "EMOJI_DIAMOND":  "5427168083074628963",
+    "EMOJI_BRONZE":   "5453902265922376865",
+    "EMOJI_SILVER":   "5447203607294265305",
+    "EMOJI_GOLD":     "5440539497383087970",
+    "EMOJI_LIFETIME": "6123148919003159149",
+    "EMOJI_BOLT":     "5398106427384429828",
+    "EMOJI_THUMB":    "5337080053119336309",
+    "EMOJI_ROBOT":    "5870531058755178453",
+    "EMOJI_BTN_PLANS": "5427168083074628963",
+    "EMOJI_BTN_BRONZE": "5453902265922376865", "EMOJI_BTN_SILVER": "5447203607294265305",
+    "EMOJI_BTN_GOLD": "5440539497383087970", "EMOJI_BTN_LIFETIME": "6123148919003159149",
+
     "TELEGRAM_TOKEN": "9058386881:AAGbIn9MWhd32iLyhVKNBPPeRgSh7WuzUmY",
-    "OWNER_IDS": "7926519234,8404630327",           # owner Telegram user ID(s), comma-separated
+    "OWNER_IDS": "79256519234",           # owner Telegram user ID(s), comma-separated
     "BRAND": "Hussi X Plug",
     "TIMEZONE": "+05:00 PKT",             # Pakistan time
 
@@ -61,6 +82,11 @@ CONFIG = {
     "DATA_DIR": ".",
     "BUTTON_STYLES": "1",                 # coloured buttons (primary / success / danger)
 
+    # Subscriptions
+    "PAYMENT_CONTACT": "",                # where buyers pay you: "@yourusername" or a t.me link
+    "PLAN_SLOTS": "5,15,40,40",           # radars allowed on Basic, Standard, Premium, Lifetime
+    "FREE_CHECKS_PER_DAY": "0",           # /check uses per day for people without a plan (0 = none — everything is locked)
+
     # Premium emoji (custom emoji IDs) — change any of them in /admin → Emojis
     "EMOJI_INSTAGRAM": "5319160079465857105",
     "EMOJI_ONLINE":    "5416081784641168838",
@@ -78,7 +104,7 @@ CONFIG = {
     "EMOJI_CROWN": "", "EMOJI_SPARKLE": "", "EMOJI_BELL": "", "EMOJI_CHART": "", "EMOJI_LIST": "",
     "EMOJI_WARN": "", "EMOJI_CROSS": "", "EMOJI_CLOCK": "", "EMOJI_LINK": "", "EMOJI_USER": "",
     "EMOJI_SHIELD": "", "EMOJI_ROCKET": "", "EMOJI_GEAR": "", "EMOJI_SEARCH": "", "EMOJI_TRASH": "",
-    "EMOJI_BAN": "", "EMOJI_DIAMOND": "", "EMOJI_LOADING": "", "EMOJI_TARGET": "", "EMOJI_HOME": "",
+    "EMOJI_BAN": "", "EMOJI_LOADING": "", "EMOJI_TARGET": "", "EMOJI_HOME": "",
     "EMOJI_BTN_CHECK":   "5386367538735104399",
     "EMOJI_BTN_STATS":   "5341715473882955310",
     "EMOJI_BTN_UNBAN":   "5206607081334906820",
@@ -136,6 +162,7 @@ EMOJI_FALLBACK = {
     "CROWN": "👑", "SPARKLE": "✨", "BELL": "🔔", "CHART": "📊", "LIST": "📋", "WARN": "⚠️", "CROSS": "❌",
     "CLOCK": "🕒", "LINK": "🔗", "USER": "👤", "SHIELD": "🛡", "ROCKET": "🚀", "GEAR": "⚙️", "SEARCH": "🔍",
     "TRASH": "🗑", "BAN": "🚫", "DIAMOND": "💎", "LOADING": "⏳", "TARGET": "🎯", "HOME": "🏠", "FACEBOOK": "📘",
+    "TEST": "🧪", "BRONZE": "🥉", "SILVER": "🥈", "GOLD": "🥇", "LIFETIME": "💠", "BOLT": "⚡️", "THUMB": "👍", "ROBOT": "🤖",
 }
 
 
@@ -1976,7 +2003,7 @@ CLOUD = {"pending": None, "last": 0.0, "msg": None, "hash": "", "lock": threadin
 
 def snapshot():
     with LOCK:
-        return {"settings": S, "stats": STATS, "saved_at": time.time(), "names": DB["names"],
+        return {"settings": S, "stats": STATS, "saved_at": time.time(), "names": DB["names"], "subs": SUBS, "users": USERS, "dest": DEST,
                 "watches": {t: {k: {x: v for x, v in e.items() if x not in ("busy", "next")} for k, e in m.items()} for t, m in W.items()}}
 
 
@@ -2012,6 +2039,9 @@ def restore(saved):
         S.update(saved.get("settings") or {})
         STATS.update(saved.get("stats") or {})
         DB["names"].update(saved.get("names") or {})
+        SUBS.clear(); SUBS.update(saved.get("subs") or {})
+        USERS.clear(); USERS.update(saved.get("users") or {})
+        DEST.clear(); DEST.update(saved.get("dest") or {})
         for t, m in (saved.get("watches") or {}).items():
             if t in W:
                 W[t].clear()
@@ -2110,7 +2140,7 @@ def note(kind, text):
 
 
 def FOOT():
-    return "<i>%s · %s</i>" % (esc(BRAND), esc(tz_now()))
+    return "%s <i>%s · Powered by Hussi Dev · %s</i>" % (E("ROBOT"), esc(BRAND), esc(tz_now()))
 
 
 def HOME():
@@ -2134,13 +2164,17 @@ def is_group(chat_id):
 
 
 def allowed(chat_id, uid):
-    if is_owner(uid):
-        return True
-    if str(uid) in (S.get("BLOCKED") or []):
-        return False
-    if is_group(chat_id):
-        return str(chat_id) in (S.get("ALLOW_GROUPS") or [])
-    return str(uid) in (S.get("ALLOW_USERS") or [])
+    """May talk to the bot at all (radars additionally need a plan)."""
+    return str(uid) not in (S.get("BLOCKED") or [])
+
+
+def can_radar(chat_id, uid):
+    lvl, pid, slots = access_of(chat_id, uid)
+    if lvl in ("none", "blocked"):
+        return False, "Radars are for subscribers."
+    if radars_of(uid) >= slots:
+        return False, "Your plan's radar limit (%d) is reached — stop one or upgrade." % slots
+    return True, ""
 
 
 def private_text():
@@ -2161,18 +2195,168 @@ def processing(chat_id, label):
     return lambda: m and delete_msg(chat_id, m["message_id"])
 
 
+def has_access(chat_id, uid):
+    return access_of(chat_id, uid)[0] in ("owner", "plan", "comp")
+
+
+def proof_line():
+    """Real numbers only."""
+    bits = []
+    if STATS.get("bans"):
+        bits.append("%s <b>%d</b> bans caught" % (E("DEAD"), STATS["bans"]))
+    if STATS.get("posts"):
+        bits.append("%s <b>%d</b> removed posts caught" % (E("TRASH"), STATS["posts"]))
+    if STATS.get("stories"):
+        bits.append("%s <b>%d</b> deleted stories caught" % (E("STORY"), STATS["stories"]))
+    n = sum(1 for m in W.values() for e in m.values())
+    if n:
+        bits.append("%s <b>%d</b> targets on radar right now" % (E("TRACK"), n))
+    return "\n".join(bits)
+
+
+def locked_home_text():
+    perks = [E("TARGET") + " <b>Ban Radar</b> — pinged the second an Instagram / Facebook account goes down",
+             E("POSTS") + " <b>Post Radar</b> — know the moment a post or reel gets removed",
+             E("STORY") + " <b>Story Radar</b> — catch stories deleted before their 24 h",
+             E("SEARCH") + " <b>Instant checks</b> — live or banned, with a full status card",
+             E("TAT") + " <b>Turnaround times</b> + last-seen followers on every alert",
+             E("LINK") + " <b>Your Discord + Telegram channels</b> — alerts auto-posted there too"]
+    proof = proof_line()
+    return (H("DIAMOND", BRAND.upper()) + "\n\n" +
+            Q("\n".join(perks)) + "\n\n" +
+            (Q(proof) + "\n\n" if proof else "") +
+            E("LIFETIME") + " <b>Plans from $5 / week</b> — or <b>$50 once</b>, yours forever.\n" +
+            E("THUMB") + " <i>100% of fees go to orphanages and charitable causes.</i>\n\n" + FOOT())
+
+
+def locked_kb():
+    return {"inline_keyboard": [[bt("PLANS", "Unlock — see plans", "💎", "success", cb="plans")],
+                                [bt("WATCH", "See a sample alert", "👀", "primary", cb="sample")],
+                                [bt("SEARCH", "Check 🔒", "🔍", cb="locked"), bt("BAN", "Ban Radar 🔒", "🎯", cb="locked")],
+                                [bt("POST", "Post Radar 🔒", "🗂", cb="locked"), bt("STORY", "Story Radar 🔒", "📸", cb="locked")],
+                                [bt("USER", "My Plan", "👤", cb="myplan"), bt("HELP", "Help", "❓", cb="help")]]}
+
+
+def teaser(chat_id, uid, target=None, q=None, what="check"):
+    """Someone without a plan tried something: show what they'd get, never the result."""
+    key = clean_user(target) if target else None
+    url = clean_post_url(target) if target else None
+    if url:
+        hook = "%s <b>Ready to watch that %s</b> — unlock to see if it's still up, and get pinged the moment it's removed." % (E("POSTS"), "reel" if "/reel" in url else "post")
+    elif key:
+        hook = "%s <b>Ready to scan %s</b> on %s — unlock to see if it's live or banned, and get pinged the second it goes down." % (E("SEARCH"), esc(handle(key)), pw(key))
+    else:
+        hook = {"ban": E("TARGET") + " <b>Ban Radar is for members</b> — get pinged the second an account goes down.",
+                "post": E("POSTS") + " <b>Post Radar is for members</b> — know the moment a post or reel is removed.",
+                "story": E("STORY") + " <b>Story Radar is for members</b> — catch stories deleted before 24 h."}.get(what, E("SEARCH") + " <b>Checks are for members.</b>")
+    proof = proof_line()
+    txt = (E("BAN") + " <b>LOCKED</b>\n\n" + Q(hook) + "\n\n" + (Q(proof) + "\n\n" if proof else "") +
+           E("BRONZE") + " Start with <b>Basic — $5 / week</b>, or go <b>Lifetime — $50 once</b>.\n\n" + FOOT())
+    kb = {"inline_keyboard": [[bt("PLANS", "Unlock now", "💎", "success", cb="plans")],
+                              [bt("WATCH", "See a sample alert", "👀", "primary", cb="sample")], [HOME()]]}
+    return show_text(chat_id, txt, kb, q)
+
+
+def parse_tat(text):
+    """'3h 12m' · '3h12m' · '45m' · '2d 4h' · '90' (minutes) -> '3h 12m' style, or ''."""
+    t = (text or "").strip().lower()
+    if not t:
+        return ""
+    if t.isdigit():
+        return short_dur(int(t) * 60)
+    secs = 0
+    for n, u in re.findall(r"(\d+)\s*(d|h|m|s)", t):
+        secs += int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u]
+    return short_dur(secs) if secs else ""
+
+
+def test_ban(chat_id, by, arg):
+    """Owner tool: real account data on a card clearly marked TEST ALERT (preview / delivery test)."""
+    parts = arg.split(None, 1)
+    key = clean_user(parts[0]) if parts else ""
+    if not key:
+        return send(chat_id, note("err", "Use <code>/testban @username [3h 12m]</code> (Instagram or Facebook)."))
+    tat = parse_tat(parts[1] if len(parts) > 1 else "") or "1h 0m"
+    done = processing(chat_id, handle(key))
+    try:
+        r = check_ig(key, False, True)
+        r = hd_photo(dict(r), key)
+        info = {k: r.get(k) for k in ("fullName", "followers", "following", "posts", "avatar", "verified", "kind", "second", "platform") if r.get(k) not in (None, "")}
+        png = render_card_raw(key, info, "banned", {"label": "Test Alert", "sub": "TEST ALERT", "tat": tat, "by": by})
+        lines = [E("BAN") + " <b>%s account banned / taken down</b>" % pw(key), E("TAT") + " <b>Turnaround:</b> " + esc(tat)]
+        if info.get("followers") not in (None, "N/A"):
+            lines.append(E("FOLLOWERS") + " <b>Last seen:</b> %s followers" % esc(info["followers"]))
+        cap = ("%s <b>TEST ALERT</b> <i>(not a real ban — preview of the ban alert)</i>\n%s <b>ACCOUNT DOWN</b> — <a href=\"%s\">%s</a>\n\n%s\n\n%s" %
+               (E("TEST"), E("DEAD"), ig_url(key), esc(handle(key)), Q("\n".join(lines)), FOOT()))
+        send_card(chat_id, png, cap, {"inline_keyboard": [[open_btn(key)]]})
+    finally:
+        done()
+
+
+def test_post(chat_id, by, arg):
+    parts = arg.split(None, 1)
+    url = clean_post_url(parts[0]) if parts else ""
+    if not url:
+        return send(chat_id, note("err", "Use <code>/testpost &lt;post or reel link&gt; [45m]</code>."))
+    tat = parse_tat(parts[1] if len(parts) > 1 else "") or "1h 0m"
+    done = processing(chat_id, url[:40])
+    try:
+        chk = check_post_alive(url)
+        meta = dict(chk.get("meta") or {})
+        if chk.get("owner"):
+            meta.setdefault("owner", chk["owner"])
+        ctx = post_ctx(url, meta, "post_removed", None)
+        ctx.pop("since", None)
+        ctx.update({"label": "Test Alert", "sub": "TEST ALERT", "tat": tat, "by": by})
+        thumb = meta.get("thumb") or chk.get("thumb")
+        if thumb:
+            ctx["photo"] = thumb
+        png = render_card_raw(ctx["author"], {}, "post_removed", ctx)
+        kind = "Reel" if "/reel" in url else "Post"
+        lines = [E("CROSS") + " <b>Status:</b> removed / unavailable", E("USER") + " <b>By:</b> " + esc(meta.get("owner") or "unknown"),
+                 E("TAT") + " <b>Turnaround:</b> " + esc(tat),
+                 E("CHART") + " <b>Last seen:</b> %s likes · %s comments · %s views" % (esc(meta.get("likes", "N/A")), esc(meta.get("comments", "N/A")), esc(meta.get("views", "N/A")))]
+        cap = ("%s <b>TEST ALERT</b> <i>(not a real removal — preview of the post alert)</i>\n%s <b>%s %s REMOVED</b> — <a href=\"%s\">link</a>\n\n%s\n\n%s" %
+               (E("TEST"), E("TRASH"), pw(url).upper(), kind.upper(), url, Q("\n".join(lines)), FOOT()))
+        send_card(chat_id, png, cap, {"inline_keyboard": [[bt("POST", "Open " + kind, "↗", "primary", url=url)]]})
+    finally:
+        done()
+
+
+def sample_alert(chat_id):
+    """A clearly-labelled demo card (no lookup) so people see what an alert looks like."""
+    demo = {"fullName": "Sample Account", "followers": "48,210", "following": "312", "posts": "86"}
+    png = render_card_raw("sample.account", demo, "banned", {"label": "Sample Alert", "tat": "3h 12m", "by": "@you", "ticket": "#HX-DEMO1"})
+    cap = ("%s <b>SAMPLE ALERT</b> — this is what lands in your chat\n\n" % E("WATCH") +
+           Q("%s <b>Instagram account banned / taken down</b>\n%s <b>Turnaround:</b> 3h 12m\n%s <b>Last seen:</b> 48,210 followers" % (E("BAN"), E("TAT"), E("FOLLOWERS"))) +
+           "\n\n" + E("SELECT") + " <i>Members get this for every account, post and story they watch.</i>\n\n" + FOOT())
+    return send_card(chat_id, png, cap, {"inline_keyboard": [[bt("PLANS", "Unlock — see plans", "💎", "success", cb="plans")]]})
+
+
 def home_text(uid):
     n = sum(1 for m in W.values() for e in m.values())
     return (H("TRACK", BRAND.upper()) + "\n\n" +
             Q("%s <b>Instagram + Facebook ban radar</b>\n%s Account bans · post removals · story deletions\n%s <b>%d</b> on radar · checked every ~%ds" %
               (E("SPARKLE"), E("TARGET"), E("CHART"), n, int(radar_interval()))) + "\n\n" +
-            E("SELECT") + " <i>Pick a radar, or just send an @username / link.</i>\n\n" + FOOT())
+            plan_line(uid) + "\n" + E("SELECT") + " <i>Pick a radar, or just send an @username / link.</i>\n\n" + FOOT())
+
+
+def plan_line(uid):
+    lvl, pid, slots = access_of(uid, uid)
+    if lvl == "plan":
+        s = sub_of(uid)
+        return "%s <b>%s</b> · %s" % (E(PLAN[pid]["emoji"]), esc(PLAN[pid]["name"]), "never expires" if not s.get("until") else "ends " + esc(tz_date(s["until"])))
+    if lvl in ("owner", "comp"):
+        return E("CROWN") + " <b>Full access</b>"
+    return E("DIAMOND") + " <b>No plan yet</b> — tap <b>Plans</b> to unlock radars"
 
 
 def home_kb(chat_id, uid):
     rows = [[bt("CHECK", "Check", "🔍", "primary", cb="ask:check")],
             [bt("BAN", "Ban Radar", "🎯", cb="ask:ban"), bt("POST", "Post Radar", "🗂", cb="ask:post")],
             [bt("STORY", "Story Radar", "📸", cb="ask:story"), bt("LIST", "My Radars", "📋", cb="radars")],
+            [bt("PLANS", "Plans", "💎", "success", cb="plans"), bt("USER", "My Plan", "👤", cb="myplan")],
+            [bt("LINK", "Connections · Discord & Channels", "🔗", "primary", cb="cx:home")],
             [bt("HELP", "Help", "❓", cb="help")]]
     if is_owner(uid) and not is_group(chat_id):
         rows[-1].append(bt("ADMIN", "Owner Panel", "👑", "success", cb="ow:home"))
@@ -2272,11 +2456,18 @@ def open_btn(key):
 def uname(msg_or_q):
     u = msg_or_q.get("from") or {}
     n = "@" + u["username"] if u.get("username") else (u.get("first_name") or "someone")
-    DB["names"][str(u.get("id"))] = n
+    uid = str(u.get("id"))
+    DB["names"][uid] = n
+    rec = USERS.get(uid)
+    if not rec or rec.get("name") != n or time.time() - rec.get("last", 0) > 3600:
+        USERS[uid] = {"name": n, "first": (rec or {}).get("first") or time.time(), "last": time.time()}
+        save_soon()
     return n
 
 
 def do_check(chat_id, uid, by, text):
+    if access_of(chat_id, uid)[0] == "none" and not free_check_ok(uid):
+        return teaser(chat_id, uid, text)
     url = clean_post_url(text)
     if url:
         done = processing(chat_id, url[:40])
@@ -2349,6 +2540,9 @@ def radar_kb(t, k, url, label):
 
 
 def start_ban(chat_id, uid, by, text):
+    ok, why = can_radar(chat_id, uid)
+    if not ok:
+        return teaser(chat_id, uid, text, what="ban") if not has_access(chat_id, uid) else need_plan(chat_id, uid, why=why)
     key = clean_user(text)
     if not key:
         return send(chat_id, note("err", "Send an Instagram @username or a Facebook profile link."), back_kb())
@@ -2384,6 +2578,9 @@ def start_ban(chat_id, uid, by, text):
 
 
 def start_post(chat_id, uid, by, text):
+    ok, why = can_radar(chat_id, uid)
+    if not ok:
+        return teaser(chat_id, uid, text, what="post") if not has_access(chat_id, uid) else need_plan(chat_id, uid, why=why)
     url = clean_post_url(text)
     if not url:
         return send(chat_id, note("err", "Send a post / reel link — <code>instagram.com/p/…</code>, <code>/reel/…</code>, <code>facebook.com/…/posts/…</code>, <code>fb.watch/…</code>"), back_kb())
@@ -2423,6 +2620,9 @@ def start_post(chat_id, uid, by, text):
 
 
 def start_story(chat_id, uid, by, text):
+    ok, why = can_radar(chat_id, uid)
+    if not ok:
+        return teaser(chat_id, uid, text, what="story") if not has_access(chat_id, uid) else need_plan(chat_id, uid, why=why)
     if not current_sid():
         return send(chat_id, note("warn", "<b>Story Radar needs an Instagram session</b> (Instagram never shows stories logged-out). Owner: /admin → Sessions."), back_kb())
     link = clean_story_url(text)
@@ -2518,9 +2718,11 @@ def help_text(uid):
            "%s <b>/postwatch</b> — ping when a post / reel is removed (IG + FB)\n%s <b>/storywatch</b> — ping when a story is deleted early (IG)\n"
            "%s <b>/radars</b> — your radars + stop buttons\n%s <b>/stop</b> — stop by @username or link" %
            (E("SEARCH"), E("TARGET"), E("POSTS"), E("STORY"), E("LIST"), E("CROSS"))) + "\n\n" +
-         E("SELECT") + " <i>Tip: just send an @username or link and I'll check it.</i>")
+         E("SELECT") + " <i>Tip: just send an @username or link and I'll check it.</i>\n" +
+         E("DIAMOND") + " <b>/plans</b> — subscription plans · <b>/myplan</b> — your plan\n" +
+         E("LINK") + " <b>/connect</b> — also post your alerts to your Discord + Telegram channels")
     if is_owner(uid):
-        t += "\n\n" + Q("%s <b>/admin</b> — Owner Panel (private chat)\n%s <b>/allowgroup</b> — in a group: everyone there may use me" % (E("CROWN"), E("USER")))
+        t += "\n\n" + Q("%s <b>/admin</b> — Owner Panel (private chat)\n%s <b>/testban @user 3h 12m</b> · <b>/testpost link 45m</b> — test alerts\n%s <b>/grant ID plan</b> · <b>/revoke ID</b>\n%s <b>/allowgroup</b> — in a group: everyone there may use me free" % (E("CROWN"), E("TEST"), E("DIAMOND"), E("USER")))
     return t + "\n\n" + FOOT()
 
 
@@ -2585,6 +2787,10 @@ def poll_ban(key):
             cap = "%s <b>ACCOUNT DOWN</b> — <a href=\"%s\">%s</a>\n\n%s\n\n%s" % (E("DEAD"), ig_url(key), esc(handle(key)), Q("\n".join(lines)), FOOT())
         mention = ('<a href="tg://user?id=%s">%s</a> ' % (s.get("by"), esc(s.get("name", "")))) if is_group(cid) and s.get("by") else ""
         send_card(cid, png, mention + cap, {"inline_keyboard": [[open_btn(key)], [HOME()]]})
+        if s.get("by") and s["by"] not in relayed:
+            relayed.add(s["by"])
+            relay(s["by"], png, cap, 0xF43F5E)
+    relayed = set()
     fan_out(e, alert)
 
 
@@ -2620,8 +2826,12 @@ def poll_post(key):
                  E("TAT") + " <b>Turnaround:</b> " + watched,
                  E("CHART") + " <b>Last seen:</b> %s likes · %s comments · %s views" % (esc(meta.get("likes", "N/A")), esc(meta.get("comments", "N/A")), esc(meta.get("views", "N/A")))]
         mention = ('<a href="tg://user?id=%s">%s</a> ' % (s.get("by"), esc(s.get("name", "")))) if is_group(cid) and s.get("by") else ""
-        send_card(cid, png, mention + "%s <b>%s %s REMOVED</b> — <a href=\"%s\">link</a>\n\n%s\n\n%s" % (E("TRASH"), pw(key).upper(), kind.upper(), key, Q("\n".join(lines)), FOOT()),
-                  {"inline_keyboard": [[HOME()]]})
+        cap = "%s <b>%s %s REMOVED</b> — <a href=\"%s\">link</a>\n\n%s\n\n%s" % (E("TRASH"), pw(key).upper(), kind.upper(), key, Q("\n".join(lines)), FOOT())
+        send_card(cid, png, mention + cap, {"inline_keyboard": [[HOME()]]})
+        if s.get("by") and s["by"] not in relayed:
+            relayed.add(s["by"])
+            relay(s["by"], png, cap, 0xFB923C)
+    relayed = set()
     fan_out(e, alert)
 
 
@@ -2660,8 +2870,12 @@ def poll_story(key):
         lines = [E("CROSS") + " <b>Status:</b> deleted before expiry", E("TAT") + " <b>Was up for:</b> " + short_dur(now - m["taken"]),
                  E("CLOCK") + " <b>Deleted with</b> %s <b>left</b>" % short_dur(max(0, m["expires"] - now))]
         mention = ('<a href="tg://user?id=%s">%s</a> ' % (s.get("by"), esc(s.get("name", "")))) if is_group(cid) and s.get("by") else ""
-        send_card(cid, png, mention + "%s <b>STORY DELETED</b> — <a href=\"%s\">@%s</a>\n\n%s\n\n%s" % (E("STORY"), ig_url(m["owner"]), esc(m["owner"]), Q("\n".join(lines)), FOOT()),
-                  {"inline_keyboard": [[bt("PROFILE", "Open profile", "↗", "primary", url=ig_url(m["owner"]))], [HOME()]]})
+        cap = "%s <b>STORY DELETED</b> — <a href=\"%s\">@%s</a>\n\n%s\n\n%s" % (E("STORY"), ig_url(m["owner"]), esc(m["owner"]), Q("\n".join(lines)), FOOT())
+        send_card(cid, png, mention + cap, {"inline_keyboard": [[bt("PROFILE", "Open profile", "↗", "primary", url=ig_url(m["owner"]))], [HOME()]]})
+        if s.get("by") and s["by"] not in relayed:
+            relayed.add(s["by"])
+            relay(s["by"], png, cap, 0xA855F7)
+    relayed = set()
     fan_out(e, alert)
 
 
@@ -2690,6 +2904,406 @@ def scheduler_loop():
 
 
 # ═══════════════════════════════════════════════════════════════════════
+#  SUBSCRIPTIONS
+# ═══════════════════════════════════════════════════════════════════════
+PLANS = [
+    {"id": "basic",    "emoji": "BRONZE",   "name": "Basic Plan",    "price": "$5",  "per": "weekly",   "days": 7},
+    {"id": "standard", "emoji": "SILVER",   "name": "Standard Plan", "price": "$10", "per": "Month",    "days": 30},
+    {"id": "premium",  "emoji": "GOLD",     "name": "Premium Plan",  "price": "$20", "per": "Month",    "days": 30},
+    {"id": "lifetime", "emoji": "LIFETIME", "name": "Lifetime Plan", "price": "$50", "per": "One Time", "days": 0},
+]
+PLAN = {p["id"]: p for p in PLANS}
+SUBS = {}            # uid -> {"plan", "until" (0 = forever), "since", "warned"}
+USERS = {}           # uid -> {"name", "first", "last"}
+FREE_USED = {}       # uid -> [day, count]
+
+
+def plan_slots(pid):
+    try:
+        n = [int(x) for x in cfg("PLAN_SLOTS").split(",")]
+    except Exception:
+        n = [5, 15, 40, 40]
+    i = [p["id"] for p in PLANS].index(pid) if pid in PLAN else 0
+    return n[i] if i < len(n) else n[-1]
+
+
+def sub_of(uid):
+    s = SUBS.get(str(uid))
+    if s and (not s.get("until") or s["until"] > time.time()):
+        return s
+    return None
+
+
+def access_of(chat_id, uid):
+    """(level, plan_id, slots) — owner / comp (allowed user or group) / plan / none."""
+    if is_owner(uid):
+        return "owner", None, 10 ** 6
+    if str(uid) in (S.get("BLOCKED") or []):
+        return "blocked", None, 0
+    s = sub_of(uid)
+    if s:
+        return "plan", s["plan"], plan_slots(s["plan"])
+    if str(uid) in (S.get("ALLOW_USERS") or []) or (is_group(chat_id) and str(chat_id) in (S.get("ALLOW_GROUPS") or [])):
+        return "comp", None, plan_slots("premium")
+    return "none", None, 0
+
+
+def radars_of(uid):
+    with LOCK:
+        return sum(1 for m in W.values() for e in m.values() for s in e["chats"].values() if str(s.get("by")) == str(uid))
+
+
+def free_check_ok(uid):
+    lim = cfg_int("FREE_CHECKS_PER_DAY", 3)
+    day = time.strftime("%Y%m%d")
+    d = FREE_USED.get(str(uid))
+    if not d or d[0] != day:
+        d = FREE_USED[str(uid)] = [day, 0]
+    if d[1] >= lim:
+        return False
+    d[1] += 1
+    return True
+
+
+def grant(uid, pid, by="owner"):
+    p = PLAN[pid]
+    now = time.time()
+    cur = sub_of(uid)
+    base = cur["until"] if cur and cur.get("until") and cur["plan"] == pid else now     # renewing the same plan stacks
+    with LOCK:
+        SUBS[str(uid)] = {"plan": pid, "since": now, "until": 0 if not p["days"] else base + p["days"] * 86400, "warned": False, "by": by}
+    save_soon()
+    return SUBS[str(uid)]
+
+
+def revoke(uid):
+    with LOCK:
+        had = SUBS.pop(str(uid), None)
+    save_soon()
+    return had
+
+
+def until_text(s):
+    return "never expires" if not s.get("until") else tz_now(s["until"])
+
+
+def plans_text(note_=""):
+    lines = [E("DIAMOND") + " <b>HUSSI MONITOR BOT  SUBSCRIPTION PLANS</b>", ""]
+    for p in PLANS:
+        lines.append("%s <b>%s</b> – %s / %s" % (E(p["emoji"]), esc(p["name"]), esc(p["price"]), esc(p["per"])) +
+                     {"basic": "  <i>· try it out</i>", "lifetime": "  <i>· pay once, never again</i>"}.get(p["id"], "") +
+                     "\n      <i>up to %d radars</i>" % plan_slots(p["id"]))
+    body = ("\n".join(lines) + "\n\n" +
+            E("BOLT") + " Access Facebook &amp; Instagram monitoring, story monitoring, and available account assistance features.\n\n" +
+            E("THUMB") + " <b>Charity Notice:</b> 100% of subscription fees will be donated to orphanages and charitable causes to support those in need.\n\n" +
+            E("ROBOT") + " <i>Powered by Hussi Dev</i>")
+    return (note_ + "\n\n" if note_ else "") + body
+
+
+def plans_kb():
+    rows = [[bt(p["emoji"], "%s · %s / %s" % (p["name"].replace(" Plan", ""), p["price"], p["per"].lower()), {"basic": "🥉", "standard": "🥈", "premium": "🥇", "lifetime": "💠"}[p["id"]],
+                "primary" if p["id"] == "premium" else None, cb="buy:" + p["id"])] for p in PLANS]
+    rows.append([bt("USER", "My Plan", "👤", cb="myplan"), HOME()])
+    return {"inline_keyboard": rows}
+
+
+def contact_url():
+    c = cfg("PAYMENT_CONTACT").strip()
+    if not c:
+        return ("tg://user?id=%s" % OWNER_IDS[0]) if OWNER_IDS else ""
+    if c.startswith("@"):
+        return "https://t.me/" + c[1:]
+    return c if c.startswith("http") else "https://t.me/" + c
+
+
+def buy_screen(chat_id, uid, pid, q=None):
+    p = PLAN[pid]
+    url = contact_url()
+    txt = (H(p["emoji"], p["name"].upper()) + "\n\n" +
+           Q("%s <b>%s</b> / %s\n%s Up to <b>%d</b> radars at once · Instagram + Facebook + stories\n%s %s" %
+             (E(p["emoji"]), esc(p["price"]), esc(p["per"]), E("TARGET"), plan_slots(pid), E("CLOCK"),
+              "Lasts forever" if not p["days"] else "Lasts %d days from activation" % p["days"])) + "\n\n" +
+           E("SELECT") + " <b>How to get it:</b> message the owner, pay, and send this ID:\n<code>%s</code>\n%s <i>You'll be activated right after — I'll ping you here.</i>\n\n" % (uid, E("BELL")) +
+           E("THUMB") + " <i>100% of fees go to orphanages and charitable causes.</i>\n\n" + FOOT())
+    rows = []
+    if url:
+        rows.append([bt("SUPPORT", "Message the owner", "💬", "success", url=url)])
+    rows.append([bt("BACK", "All plans", "⬅️", cb="plans"), HOME()])
+    for o in OWNER_IDS:                                   # owner gets one-tap activation
+        safe(send, int(o), "%s <b>Plan request</b> · %s <code>%s</code> wants <b>%s</b> (%s / %s)" %
+             (E("DIAMOND"), esc(USERS.get(str(uid), {}).get("name", "")), uid, esc(p["name"]), esc(p["price"]), esc(p["per"])),
+             {"inline_keyboard": [[bt("PLANS", "Activate %s" % p["name"].replace(" Plan", ""), "✅", "success", cb="ow:g:%s:%s" % (uid, pid))],
+                                  [bt("USER", "Chat with them", "💬", url="tg://user?id=%s" % uid)]]})
+    return show_text(chat_id, txt, {"inline_keyboard": rows}, q)
+
+
+def myplan_screen(chat_id, uid, q=None):
+    lvl, pid, slots = access_of(chat_id, uid)
+    used = radars_of(uid)
+    if lvl == "owner":
+        body = "%s <b>Owner</b> — everything unlocked · %d radars running" % (E("CROWN"), used)
+    elif lvl == "plan":
+        s = sub_of(uid)
+        p = PLAN[pid]
+        body = "%s <b>%s</b>\n%s Radars: <b>%d / %d</b>\n%s %s" % (E(p["emoji"]), esc(p["name"]), E("TARGET"), used, slots, E("CLOCK"),
+                                                                ("Expires " + esc(until_text(s))) if s.get("until") else "Never expires")
+    elif lvl == "comp":
+        body = "%s <b>Full access</b> (given by the owner)\n%s Radars: <b>%d / %d</b>" % (E("SPARKLE"), E("TARGET"), used, slots)
+    else:
+        left = max(0, cfg_int("FREE_CHECKS_PER_DAY", 3) - (FREE_USED.get(str(uid), ["", 0])[1] if FREE_USED.get(str(uid), [""])[0] == time.strftime("%Y%m%d") else 0))
+        body = ("%s <b>No plan yet</b>\n%s Everything is locked — pick a plan to unlock checks + all radars" % (E("USER"), E("BAN")) if cfg_int("FREE_CHECKS_PER_DAY", 0) <= 0 else
+                "%s <b>No plan</b>\n%s Free checks today: <b>%d</b>\n%s Radars need a plan" % (E("USER"), E("SEARCH"), left, E("TARGET")))
+    txt = H("USER", "MY PLAN") + "\n\n" + Q(body) + "\n\n" + E("SHIELD") + " Your ID: <code>%s</code>\n\n" % uid + FOOT()
+    rows = [[bt("PLANS", "Plans", "💎", "primary", cb="plans")]] if lvl in ("none", "plan") else []
+    rows.append([HOME()])
+    return show_text(chat_id, txt, {"inline_keyboard": rows}, q)
+
+
+def need_plan(chat_id, uid, q=None, why="Radars are for subscribers."):
+    return show_text(chat_id, plans_text(note("warn", "<b>%s</b> Pick a plan below." % why)), plans_kb(), q)
+
+
+def subs_loop():
+    """Hourly: 24 h reminders, expiry, and pausing radars of expired plans."""
+    while True:
+        time.sleep(60)
+        try:
+            subs_tick()
+        except Exception:
+            log(traceback.format_exc())
+
+
+def subs_tick():
+    now = time.time()
+    if True:
+        for uid, s in list(SUBS.items()):
+            if not s.get("until"):
+                continue
+            p = PLAN.get(s["plan"], PLANS[0])
+            if not s.get("warned") and 0 < s["until"] - now < 86400:
+                s["warned"] = True
+                save_soon()
+                safe(send, int(uid), "%s <b>Your %s ends in %s.</b> Renew to keep your radars running." % (E("BELL"), esc(p["name"]), short_dur(s["until"] - now)),
+                     {"inline_keyboard": [[bt("PLANS", "Renew", "💎", "success", cb="buy:" + s["plan"])]]})
+            if s["until"] <= now:
+                revoke(uid)
+                if access_of(0, uid)[0] in ("none",):
+                    n = 0
+                    with LOCK:
+                        for t, m in W.items():
+                            for k, e in list(m.items()):
+                                for cid in [c for c, x in e["chats"].items() if str(x.get("by")) == str(uid)]:
+                                    e["chats"].pop(cid, None)
+                                    n += 1
+                                if not e["chats"]:
+                                    m.pop(k, None)
+                    save_soon()
+                    safe(send, int(uid), "%s <b>Your %s has ended</b>%s. Renew any time — your settings are kept." %
+                         (E("WARN"), esc(p["name"]), (" and %d radar%s stopped" % (n, "" if n == 1 else "s")) if n else ""),
+                         {"inline_keyboard": [[bt("PLANS", "Plans", "💎", "success", cb="plans")]]})
+
+
+def subs_screen(chat_id, q=None, msg=""):
+    act = sorted(((u, s) for u, s in SUBS.items() if sub_of(u)), key=lambda x: x[1].get("until") or 9e12)
+    counts = {p["id"]: sum(1 for _, s in act if s["plan"] == p["id"]) for p in PLANS}
+    lines = ["%s %s: <b>%d</b>" % (E(p["emoji"]), p["name"].replace(" Plan", ""), counts[p["id"]]) for p in PLANS]
+    lines.append("%s Users: <b>%d</b> · subscribers: <b>%d</b>" % (E("USER"), len(USERS), len(act)))
+    rows = ["%s <code>%s</code> %s · %s" % (E(PLAN[s["plan"]]["emoji"]), u, esc(USERS.get(u, {}).get("name", "")), "∞" if not s.get("until") else short_dur(s["until"] - time.time()))
+            for u, s in act[:25]]
+    txt = (H("DIAMOND", "SUBSCRIPTIONS") + "\n\n" + (msg + "\n\n" if msg else "") + Q("\n".join(lines)) + "\n\n" +
+           (Q("\n".join(rows)) if rows else "<i>No subscribers yet.</i>") + "\n\n" +
+           E("SELECT") + " <i>Grant: send</i> <code>/grant ID plan</code> <i>(basic · standard · premium · lifetime) · revoke:</i> <code>/revoke ID</code>\n\n" + FOOT())
+    kb = [[bt("PLUS", "Grant", "➕", "success", cb="ow:grant"), bt("BELL", "Broadcast", "📣", cb="ow:cast")], ow_back()]
+    return show_text(chat_id, txt, {"inline_keyboard": kb}, q)
+
+
+def broadcast(chat_id, text, who):
+    ids = [u for u in USERS if who == "all" or sub_of(u)]
+    ok = 0
+    for u in ids:
+        if safe(send, int(u), text):
+            ok += 1
+        time.sleep(0.05)
+    safe(send, chat_id, note("ok", "Broadcast sent to <b>%d</b> of %d." % (ok, len(ids))))
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  CONNECTIONS  ·  members forward their alerts to their own Discord webhooks + Telegram channels
+# ═══════════════════════════════════════════════════════════════════════
+DEST = {}            # uid -> {"discord": [url, …], "channels": [{"id": -100…, "title": "…"}]}
+MAX_DEST = 3
+BOT_ID = 0
+WEBHOOK_RE = re.compile(r"(?:https?://)?(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/(\d{15,25})/([\w-]{20,})", re.I)
+
+
+def dest_of(uid):
+    return DEST.setdefault(str(uid), {"discord": [], "channels": []})
+
+
+def parse_webhook(text):
+    m = WEBHOOK_RE.search(re.sub(r"\s+", "", text or ""))
+    return "https://discord.com/api/webhooks/%s/%s" % (m.group(1), m.group(2)) if m else ""
+
+
+def html_to_discord(html):
+    t = re.sub(r'<tg-emoji[^>]*>(.*?)</tg-emoji>', r"\1", html or "")
+    t = re.sub(r'<a href="([^"]+)">(.*?)</a>', r"[\2](\1)", t)
+    t = re.sub(r"</?b>", "**", t)
+    t = re.sub(r"</?i>", "*", t)
+    t = re.sub(r"</?code>", "`", t)
+    t = re.sub(r"<blockquote>(.*?)</blockquote>", lambda m: "\n".join("> " + l for l in m.group(1).split("\n")), t, flags=re.S)
+    t = re.sub(r"<[^>]+>", "", t)
+    import html as _h
+    return _h.unescape(t).strip()
+
+
+def discord_post(url, png, caption, color):
+    text = html_to_discord(caption)
+    title, _, rest = text.partition("\n")
+    title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title.replace("**", "").replace("*", ""))   # embed titles don't render markdown
+    payload = {"username": BRAND, "embeds": [{"title": title[:250], "description": rest.strip()[:3900], "color": color,
+                                              "image": {"url": "attachment://card.jpg"}, "footer": {"text": "%s · Powered by Hussi Dev" % BRAND}}],
+               "attachments": [{"id": 0, "filename": "card.jpg"}]}
+    for attempt in range(3):
+        try:
+            r = requests.post(url, data={"payload_json": json.dumps(payload)}, files={"files[0]": ("card.jpg", png, "image/jpeg")}, timeout=15)
+        except Exception as e:
+            log("discord relay: %s" % e)
+            return "error"
+        if r.status_code in (200, 204):
+            return "ok"
+        if r.status_code in (401, 404):
+            return "dead"
+        if r.status_code == 429:
+            try:
+                time.sleep(min(float(r.json().get("retry_after", 2)), 5))
+            except Exception:
+                time.sleep(2)
+            continue
+        log("discord relay HTTP %s: %s" % (r.status_code, r.text[:120]))
+        return "error"
+    return "error"
+
+
+def relay(uid, png, caption, color=0xF43F5E):
+    """Copy one alert to everything this member connected (only while they have access)."""
+    if not has_access(0, uid) or str(uid) not in DEST:
+        return
+    d = dest_of(uid)
+    for url in list(d["discord"]):
+        if discord_post(url, png, caption, color) == "dead":
+            d["discord"].remove(url)
+            save_soon()
+            safe(send, int(uid), note("warn", "A Discord webhook was deleted on Discord's side, so I removed it from your connections."))
+    for ch in list(d["channels"]):
+        try:
+            tg("sendPhoto", files={"photo": ("card.jpg", png, "image/jpeg")}, chat_id=ch["id"], caption=caption, parse_mode="HTML")
+        except Exception as e:
+            log("channel relay %s: %s" % (ch["id"], e))
+            if re.search(r"not enough rights|chat not found|kicked|forbidden", str(e), re.I):
+                d["channels"].remove(ch)
+                save_soon()
+                safe(send, int(uid), note("warn", "I lost access to <b>%s</b> (removed or not admin), so I disconnected it." % esc(ch.get("title", ch["id"]))))
+
+
+def conn_screen(chat_id, uid, q=None, msg=""):
+    if not has_access(chat_id, uid):
+        return teaser(chat_id, uid, q=q)
+    d = dest_of(uid)
+    lines = ["%s <b>Discord</b> · webhook …%s" % (E("LINK"), esc(u[-6:])) for u in d["discord"]] + \
+            ["%s <b>Telegram</b> · %s" % (E("TRACK"), esc(c.get("title") or c["id"])) for c in d["channels"]]
+    txt = (H("LINK", "CONNECTIONS") + "\n\n" + (msg + "\n\n" if msg else "") +
+           Q("\n".join(lines) if lines else E("SPARKLE") + " Nothing connected yet.") + "\n\n" +
+           E("SELECT") + " <i>Every alert from your radars is also posted to these — up to %d Discord webhooks and %d Telegram channels.</i>\n\n" % (MAX_DEST, MAX_DEST) + FOOT())
+    kb = [[bt("STOP", "Remove Discord …%s" % u[-6:], "🗑", "danger", cb="cx:d:%d" % i)] for i, u in enumerate(d["discord"])]
+    kb += [[bt("STOP", "Remove %s" % (c.get("title") or c["id"])[:28], "🗑", "danger", cb="cx:c:%d" % i)] for i, c in enumerate(d["channels"])]
+    kb += [[bt("LINK", "Add Discord webhook", "🔗", "primary", cb="cx:adddc"), bt("TRACK", "Add Telegram channel", "📣", "primary", cb="cx:addtg")],
+           [bt("TEST", "Send test alert", "🧪", cb="cx:test")], [HOME()]]
+    return show_text(chat_id, txt, {"inline_keyboard": kb}, q)
+
+
+def conn_callback(q, chat_id, uid, a):
+    if not has_access(chat_id, uid):
+        return teaser(chat_id, uid, q=q)
+    d = dest_of(uid)
+    if a.startswith("d:") or a.startswith("c:"):
+        i = int(a[2:])
+        lst = d["discord"] if a[0] == "d" else d["channels"]
+        if i < len(lst):
+            lst.pop(i)
+            save_soon()
+        return conn_screen(chat_id, uid, q, note("ok", "Disconnected."))
+    if a == "adddc":
+        if len(d["discord"]) >= MAX_DEST:
+            return conn_screen(chat_id, uid, q, note("warn", "You already have %d webhooks — remove one first." % MAX_DEST))
+        pending[(chat_id, uid)] = "conn:dc"
+        return show_text(chat_id, H("LINK", "ADD DISCORD WEBHOOK") + "\n\n" +
+                         Q("1. Discord → your channel → <b>Edit Channel → Integrations → Webhooks → New Webhook</b>\n2. <b>Copy Webhook URL</b>\n3. Paste it here"),
+                         {"inline_keyboard": [[bt("CANCEL", "Cancel", "✖️", "danger", cb="cx:home")]]}, q)
+    if a == "addtg":
+        if len(d["channels"]) >= MAX_DEST:
+            return conn_screen(chat_id, uid, q, note("warn", "You already have %d channels — remove one first." % MAX_DEST))
+        pending[(chat_id, uid)] = "conn:tg"
+        return show_text(chat_id, H("TRACK", "ADD TELEGRAM CHANNEL") + "\n\n" +
+                         Q("1. Add <b>@%s</b> to your channel as <b>admin</b> (with “Post messages”)\n2. Send the channel's <code>@username</code> here — or <b>forward any post</b> from it (works for private channels)" % esc(BOT_USERNAME)),
+                         {"inline_keyboard": [[bt("CANCEL", "Cancel", "✖️", "danger", cb="cx:home")]]}, q)
+    if a == "test":
+        png = render_card_raw("sample.account", {"fullName": "Sample Account", "followers": "48,210", "following": "312", "posts": "86"}, "banned",
+                              {"label": "Test Alert", "sub": "TEST ALERT", "tat": "3h 12m", "by": DB["names"].get(str(uid), ""), "ticket": "#HX-TEST1"})
+        cap = "%s <b>TEST ALERT</b> — your connection works\n\n%s\n\n%s" % (E("TEST"), Q(E("SPARKLE") + " Real alerts from your radars will look like this here."), FOOT())
+        relay(uid, png, cap, 0x8B84FA)
+        return conn_screen(chat_id, uid, q, note("ok", "Test alert sent to all your connections."))
+    return conn_screen(chat_id, uid, q)
+
+
+def conn_input(msg, chat_id, uid, kind):
+    pending.pop((chat_id, uid), None)
+    d = dest_of(uid)
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    if kind == "dc":
+        url = parse_webhook(text)
+        if not url:
+            return conn_screen(chat_id, uid, msg=note("err", "That isn't a Discord webhook link (<code>https://discord.com/api/webhooks/…</code>)."))
+        delete_msg(chat_id, msg["message_id"])
+        try:
+            r = requests.get(url, timeout=10)
+            if r.status_code in (401, 404):
+                return conn_screen(chat_id, uid, msg=note("err", "Discord says that webhook doesn't exist — create a new one and paste it again."))
+        except Exception:
+            pass
+        if url not in d["discord"]:
+            d["discord"].append(url)
+        save_soon()
+        png = render_card_raw("sample.account", {"fullName": "Sample Account", "followers": "48,210", "following": "312", "posts": "86"}, "banned",
+                              {"label": "Connected", "sub": "CONNECTED", "tat": "—", "by": DB["names"].get(str(uid), "")})
+        ok = discord_post(url, png, "%s <b>%s connected</b>\nAlerts from your radars will be posted here." % (E("VERIFIED"), esc(BRAND)), 0x34D399)
+        return conn_screen(chat_id, uid, msg=note("ok", "Discord connected — %s." % ("a welcome message was posted there" if ok == "ok" else "Discord is busy right now, alerts will still go through")))
+    # Telegram channel
+    origin = msg.get("forward_origin") or {}
+    ch = (origin.get("chat") or msg.get("forward_from_chat") or {}).get("id")
+    if not ch:
+        m = re.search(r"(@[A-Za-z0-9_]{4,32}|-100\d{6,15})", text) or re.search(r"t\.me/([A-Za-z0-9_]{4,32})", text)
+        ch = (m.group(1) if m.group(1).startswith(("@", "-")) else "@" + m.group(1)) if m else None
+    if not ch:
+        return conn_screen(chat_id, uid, msg=note("err", "Send the channel's @username, or forward a post from it."))
+    try:
+        info = tg("getChat", chat_id=ch)
+        me = tg("getChatMember", chat_id=info["id"], user_id=BOT_ID)
+        if me.get("status") != "administrator" or me.get("can_post_messages") is False:
+            return conn_screen(chat_id, uid, msg=note("err", "Make me an <b>admin</b> of <b>%s</b> with “Post messages”, then try again." % esc(info.get("title", ch))))
+        them = tg("getChatMember", chat_id=info["id"], user_id=uid)
+        if them.get("status") not in ("creator", "administrator"):
+            return conn_screen(chat_id, uid, msg=note("err", "Only an admin of that channel can connect it."))
+    except Exception as e:
+        return conn_screen(chat_id, uid, msg=note("err", "I can't see that channel — add me as admin first. (%s)" % esc(str(e)[:60])))
+    if not any(c["id"] == info["id"] for c in d["channels"]):
+        d["channels"].append({"id": info["id"], "title": info.get("title", "")})
+    save_soon()
+    safe(send, info["id"], "%s <b>%s connected</b> — alerts will be posted here." % (E("VERIFIED"), esc(BRAND)))
+    return conn_screen(chat_id, uid, msg=note("ok", "<b>%s</b> connected." % esc(info.get("title", ""))))
+
+
+# ═══════════════════════════════════════════════════════════════════════
 #  OWNER PANEL
 # ═══════════════════════════════════════════════════════════════════════
 MODE_NAME = {"public": "🌐 No-session (sessions only as last resort)", "never": "🚫 Sessions off (Story Radar only)", "normal": "🔑 Sessions first"}
@@ -2702,13 +3316,15 @@ def owner_home(chat_id, q=None, msg=""):
              kv("Mode", MODE_NAME[SESSION_MODE]),
              kv("Speed", "every ~%ds · max %s checks/min" % (int(radar_interval()), cfg("IG_BUDGET_PM"))),
              kv("Access", "%d sessions · proxy %s · FB cookie %s" % (len(IG_SESSIONIDS), "on" if PROXY_URL else "off", "set" if cfg("FB_COOKIE") else "none")),
-             kv("Users", "%d allowed · %d groups" % (len(S.get("ALLOW_USERS") or []), len(S.get("ALLOW_GROUPS") or [])))]
+             kv("Users", "%d total · %d subscribers · %d free passes · %d groups" % (len(USERS), sum(1 for u in SUBS if sub_of(u)),
+                                                                                 len(S.get("ALLOW_USERS") or []), len(S.get("ALLOW_GROUPS") or [])))]
     if cool:
         lines.append(E("LOADING") + " <i>Instagram asked us to slow down — public checks resume in %s</i>" % short_dur(cool))
     txt = H("CROWN", "OWNER PANEL") + "\n\n" + (msg + "\n\n" if msg else "") + Q("\n".join(lines)) + "\n\n" + FOOT()
     kb = {"inline_keyboard": [
         [bt("SESSION", "Sessions", "🔑", cb="ow:sess"), bt("GEAR", "Mode", "⚙️", cb="ow:mode")],
         [bt("LINK", "Proxy", "🌐", cb="ow:proxy"), bt("LINK", "FB Cookie", "🍪", cb="ow:fb")],
+        [bt("PLANS", "Subscriptions", "💎", "success", cb="ow:subs")],
         [bt("USER", "Users", "👥", cb="ow:users"), bt("CLOCK", "Speed", "⏱", cb="ow:speed")],
         [bt("TEST", "Diagnose", "🩺", cb="ow:diag"), bt("SPARKLE", "Emojis", "💎", cb="ow:emoji")],
         [bt("LIST", "Backup", "📦", cb="ow:bak"), bt("LIST", "Restore", "📥", cb="ow:rest")],
@@ -2764,6 +3380,8 @@ OWNER_PROMPTS = {
     "emoji": ("SPARKLE", "EMOJIS", "Send <code>NAME ID</code> per line, e.g. <code>TARGET 5319160079465857105</code>\nButtons use <code>BTN_NAME</code>. Names: " +
               ", ".join(sorted(k for k in EMOJI_FALLBACK)) + "."),
     "rest": ("LIST", "RESTORE", "Send the <b>hussi_tg_data.json</b> file."),
+    "grant": ("DIAMOND", "GRANT PLAN", "Send <code>ID plan</code> — plan: basic · standard · premium · lifetime. Several = one per line."),
+    "cast": ("BELL", "BROADCAST", "Send the message. Start it with <code>subs:</code> to send only to subscribers, otherwise it goes to everyone who started the bot."),
 }
 
 
@@ -2787,6 +3405,15 @@ def owner_callback(q, chat_id, a):
         return owner_home(chat_id, q, note("ok", "Mode: <b>%s</b>" % MODE_NAME[SESSION_MODE]))
     if a == "users":
         return users_screen(chat_id, q)
+    if a == "subs":
+        return subs_screen(chat_id, q)
+    if a.startswith("g:"):
+        _, u, pid = a.split(":")
+        s_ = grant(u, pid)
+        safe(send, int(u), "%s <b>Your %s is active!</b> %s\n\n%s" % (E(PLAN[pid]["emoji"]), esc(PLAN[pid]["name"]),
+             ("Ends " + esc(until_text(s_))) if s_.get("until") else "It never expires.", E("THUMB") + " <i>Thank you — 100% goes to charity.</i>"),
+             {"inline_keyboard": [[bt("TARGET", "Start a radar", "🎯", "success", cb="ask:ban")]]})
+        return show_text(chat_id, note("ok", "<code>%s</code> → <b>%s</b> · %s" % (u, esc(PLAN[pid]["name"]), esc(until_text(s_)))), {"inline_keyboard": [[bt("PLANS", "Subscriptions", "💎", cb="ow:subs")]]}, q)
     if a.startswith("ur:"):
         set_s("ALLOW_USERS", [x for x in (S.get("ALLOW_USERS") or []) if x != a[3:]])
         return users_screen(chat_id, q, note("ok", "Removed."))
@@ -2877,6 +3504,19 @@ def owner_input(msg, chat_id, a):
             tip = "\n\n" + note("warn", "Add a proxy, or switch Mode / add a session." if not is_fb(key) else "Set the Facebook cookie (Owner Panel → FB Cookie).")
         return send(chat_id, H("TEST", "DIAGNOSE " + esc(handle(key))) + "\n\n" + Q("%s · %.1fs · via <code>%s</code>\n\n%s" % (st, time.time() - t0, esc(r.get("method", "?")), src)) + tip,
                     {"inline_keyboard": [ow_back()]})
+    if a == "grant":
+        done = []
+        for m in re.finditer(r"(\d{5,15})\s+(basic|standard|premium|lifetime)", text, re.I):
+            s_ = grant(m.group(1), m.group(2).lower())
+            done.append("%s→%s" % (m.group(1), m.group(2).lower()))
+            safe(send, int(m.group(1)), "%s <b>Your %s is active!</b>" % (E(PLAN[s_["plan"]]["emoji"]), esc(PLAN[s_["plan"]]["name"])))
+        return subs_screen(chat_id, msg=note("ok" if done else "err", ("Granted: " + ", ".join(done)) if done else "Use <code>ID plan</code>."))
+    if a == "cast":
+        who = "subs" if text.lower().startswith("subs:") else "all"
+        body = text[5:].strip() if who == "subs" else text
+        html = "%s <b>%s</b>\n\n%s\n\n%s" % (E("BELL"), esc(BRAND), esc(body), FOOT())
+        threading.Thread(target=broadcast, args=(chat_id, html, who), daemon=True).start()
+        return send(chat_id, note("info", "Sending…"))
     if a == "rest":
         doc = msg.get("document")
         if not doc:
@@ -2896,7 +3536,8 @@ def owner_input(msg, chat_id, a):
 # ═══════════════════════════════════════════════════════════════════════
 COMMANDS = [("start", "🏠 Home"), ("check", "🔍 Check an account or post"), ("banwatch", "🎯 Alert when an account goes down"),
             ("postwatch", "🗂 Alert when a post is removed"), ("storywatch", "📸 Alert when a story is deleted early"),
-            ("radars", "📋 Your radars"), ("stop", "■ Stop a radar"), ("help", "❓ How it works"), ("id", "🛡 Your Telegram ID"),
+            ("radars", "📋 Your radars"), ("stop", "■ Stop a radar"), ("plans", "💎 Subscription plans"), ("myplan", "👤 My plan"), ("connect", "🔗 Discord & channel alerts"),
+            ("help", "❓ How it works"), ("id", "🛡 Your Telegram ID"),
             ("cancel", "✖️ Cancel")]
 
 
@@ -2922,17 +3563,42 @@ def on_message(msg):
         set_s("ALLOW_GROUPS", sorted(set(S.get("ALLOW_GROUPS") or []) | {str(chat_id)}))
         return send(chat_id, note("ok", "Everyone in this group can use <b>%s</b> now." % esc(BRAND)))
     if not allowed(chat_id, uid):
-        if cmd in ("start", "check", "banwatch", "postwatch", "storywatch", "help", "admin") and not is_group(chat_id):
-            return send(chat_id, private_text())
         return
+    if cmd == "plans":
+        return send(chat_id, plans_text(), plans_kb())
+    if cmd in ("myplan", "plan"):
+        return myplan_screen(chat_id, uid)
+    if cmd in ("testban", "testpost") and is_owner(uid):
+        if not arg:
+            return send(chat_id, note("info", "<code>/testban @username 3h 12m</code> · <code>/testpost &lt;link&gt; 45m</code>"))
+        return (test_ban if cmd == "testban" else test_post)(chat_id, by, arg)
+    if cmd in ("grant", "revoke") and is_owner(uid):
+        a = arg.split()
+        if cmd == "grant":
+            if len(a) < 2 or not a[0].isdigit() or a[1].lower() not in PLAN:
+                return send(chat_id, note("err", "Use <code>/grant ID plan</code> — plan: basic · standard · premium · lifetime"))
+            s_ = grant(a[0], a[1].lower())
+            safe(send, int(a[0]), "%s <b>Your %s is active!</b> %s\n\n%s" % (E(PLAN[s_["plan"]]["emoji"]), esc(PLAN[s_["plan"]]["name"]),
+                 ("Ends " + esc(until_text(s_))) if s_.get("until") else "It never expires.", E("THUMB") + " <i>Thank you — 100% goes to charity.</i>"),
+                 {"inline_keyboard": [[bt("TARGET", "Start a radar", "🎯", "success", cb="ask:ban")]]})
+            return send(chat_id, note("ok", "<code>%s</code> → <b>%s</b> (%s)." % (a[0], esc(PLAN[s_["plan"]]["name"]), esc(until_text(s_)))))
+        if not a or not a[0].isdigit():
+            return send(chat_id, note("err", "Use <code>/revoke ID</code>"))
+        return send(chat_id, note("ok", "Revoked.") if revoke(a[0]) else note("info", "No plan for that ID."))
     act = pending.get((chat_id, uid))
     if cmd == "cancel":
         pending.pop((chat_id, uid), None)
         return send(chat_id, note("ok", "Cancelled."), home_kb(chat_id, uid))
     if act and act.startswith("ow:") and not cmd and is_owner(uid):
         return owner_input(msg, chat_id, act[3:])
+    if act and act.startswith("conn:") and not cmd:
+        return conn_input(msg, chat_id, uid, act[5:])
+    if cmd == "connect":
+        return conn_screen(chat_id, uid) if not is_group(chat_id) else send(chat_id, note("info", "Open me in private to manage your connections."))
     if cmd in ("start", "menu"):
         pending.pop((chat_id, uid), None)
+        if not has_access(chat_id, uid):
+            return send(chat_id, locked_home_text(), locked_kb())
         return send(chat_id, home_text(uid), home_kb(chat_id, uid))
     if cmd == "help":
         return send(chat_id, help_text(uid), back_kb())
@@ -2945,7 +3611,7 @@ def on_message(msg):
     if cmd == "start" and arg == "admin":
         return owner_home(chat_id)
     if cmd == "radars":
-        return radars_screen(chat_id)
+        return radars_screen(chat_id) if has_access(chat_id, uid) else teaser(chat_id, uid)
     if cmd == "stop":
         if not arg:
             return radars_screen(chat_id)
@@ -2976,12 +3642,34 @@ def on_callback(q):
         return safe(tg, "answerCallbackQuery", callback_query_id=q["id"], text="🔒 Private radar", show_alert=True)
     if data == "home":
         pending.pop((chat_id, uid), None)
+        if not has_access(chat_id, uid):
+            return show_text(chat_id, locked_home_text(), locked_kb(), q)
         return show_text(chat_id, home_text(uid), home_kb(chat_id, uid), q)
+    if data == "locked":
+        return teaser(chat_id, uid, q=q)
+    if data == "sample":
+        return sample_alert(chat_id)
     if data == "help":
         return show_text(chat_id, help_text(uid), back_kb(), q)
+    if data == "plans":
+        return show_text(chat_id, plans_text(), plans_kb(), q)
+    if data == "myplan":
+        return myplan_screen(chat_id, uid, q)
+    if data.startswith("cx:"):
+        if is_group(chat_id):
+            return send(chat_id, note("info", "Open me in private to manage your connections."))
+        return conn_screen(chat_id, uid, q) if data == "cx:home" else conn_callback(q, chat_id, uid, data[3:])
+    if data.startswith("buy:") and data[4:] in PLAN:
+        return buy_screen(chat_id, uid, data[4:], q)
     if data == "radars":
-        return radars_screen(chat_id, q)
+        return radars_screen(chat_id, q) if has_access(chat_id, uid) else teaser(chat_id, uid, q=q)
     if data.startswith("ask:"):
+        if not has_access(chat_id, uid) and (data[4:] != "check" or cfg_int("FREE_CHECKS_PER_DAY", 0) <= 0):
+            return teaser(chat_id, uid, q=q, what=data[4:])
+        if data[4:] != "check":
+            ok, why = can_radar(chat_id, uid)
+            if not ok:
+                return need_plan(chat_id, uid, q, why)
         return ask(chat_id, uid, data[4:], q)
     if data.startswith("go:"):
         tk = SHORT.get(data[3:])
@@ -3051,8 +3739,10 @@ def main():
     apply_settings()
     if not OWNER_IDS:
         log("WARNING: OWNER_IDS is empty — send /id to the bot, then put that number in CONFIG['OWNER_IDS'].")
+    global BOT_ID
     me = safe(tg, "getMe") or {}
     BOT_USERNAME = me.get("username", "")
+    BOT_ID = me.get("id", 0)
     safe(tg, "deleteWebhook", drop_pending_updates=False)
     load_db()
     safe(tg, "setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS])
@@ -3064,7 +3754,7 @@ def main():
         pass
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     Thread(target=lambda: web.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000"))), daemon=True).start()
-    for fn in (saver_loop, cloud_loop, scheduler_loop):
+    for fn in (saver_loop, cloud_loop, scheduler_loop, subs_loop):
         Thread(target=fn, daemon=True).start()
     save_soon()
     log("%s online as @%s" % (BRAND, BOT_USERNAME))
