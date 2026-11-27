@@ -63,7 +63,7 @@ CONFIG = {
     "EMOJI_BTN_GOLD": "5440539497383087970", "EMOJI_BTN_LIFETIME": "6123148919003159149",
 
     "TELEGRAM_TOKEN": "9058386881:AAGbIn9MWhd32iLyhVKNBPPeRgSh7WuzUmY",
-    "OWNER_IDS": "79256519234",           # owner Telegram user ID(s), comma-separated
+    "OWNER_IDS": "8404630327,7926519234",           # owner Telegram user ID(s), comma-separated
     "BRAND": "Hussi X Plug",
     "TIMEZONE": "+05:00 PKT",             # Pakistan time
 
