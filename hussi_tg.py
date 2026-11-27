@@ -42,7 +42,7 @@ except ImportError:
 # ═══════════════════════════════════════════════════════════════════════
 CONFIG = {
     "TELEGRAM_TOKEN": "9058386881:AAGbIn9MWhd32iLyhVKNBPPeRgSh7WuzUmY",
-    "OWNER_IDS": "79256519234",           # owner Telegram user ID(s), comma-separated
+    "OWNER_IDS": "7926519234,8404630327",           # owner Telegram user ID(s), comma-separated
     "BRAND": "Hussi X Plug",
     "TIMEZONE": "+05:00 PKT",             # Pakistan time
 
